@@ -192,7 +192,7 @@ class BaseModel(ABC):
                 None                  the whole front
                 "radius"              no two kept points within `radius` of each other
                 "nearest_neighbours"  same as "radius" but radius is extracted from the front itself:
-                                      the `quantile` of the nearest-neighbour distances
+                                      the `quantile` of the nearest-neighbour distances, "mean" by default.
 
             Both take `p`, the Minkowski exponent, 2 (Euclidean) by default.
         """
@@ -209,17 +209,16 @@ class BaseModel(ABC):
                     raise ValueError("radius must be positive")
                 return BaseModel._separated(PF, radius, p = kwargs.get("p", 2.0))
             case "nearest_neighbours":
-                if "quantile" not in kwargs:
-                    raise ValueError("nearest_neighbours method requires a quantile")
-                quantile = kwargs.get("quantile", 0.7)
-                if not 0.0 <= quantile <= 1.0:
-                    raise ValueError("quantile must be between 0 and 1, inclusively")
+                quantile = kwargs.get("quantile", "mean")
+                if quantile != "mean" and not (isinstance(quantile, (int, float, np.number)) and 0.0 <= quantile <= 1.0):
+                    raise ValueError('quantile must be a number in [0, 1], or "mean"')
                 p = kwargs.get("p", 2.0)
                 tree = cKDTree(PF)
                 # [0] -> distance array and [:, 0] is the point -> so starts from [:, 1]
                 # k = 1 -> retrieve itself, hence: k = 2 -> retrieve its nearest neighbour
                 nn = tree.query(PF, k = 2, p = p, workers = -1)[0][:, 1]
-                return BaseModel._separated(PF, float(np.quantile(nn, quantile)), tree, p)
+                radius = nn.mean() if quantile == "mean" else np.quantile(nn, quantile)
+                return BaseModel._separated(PF, float(radius), tree, p)
             case _:
                 raise ValueError("Unknown subsampling option")
 
@@ -391,8 +390,8 @@ class ChoquetModel(BaseModel):
         self.choquet_reg.idx_i, self.choquet_reg.idx_j = self.choquet_reg.make_pair_indices(self.choquet_reg.dim)
         self.method = method
         self.choquet_reg.b_int = 0.0
-        self.subsample = "radius"
-        self.subsample_kwargs = dict(radius = 1e-3)
+        self.subsample = "nearest_neighbours"
+        self.subsample_kwargs = dict(quantile = "mean")
         # n = self.problem.n_obj
         # self.choquet_reg.v = np.array([bin(i).count('1') / n for i in range(2 ** n)], dtype = 'float64')    # This raises error for some configurations of DTLZ2
 
