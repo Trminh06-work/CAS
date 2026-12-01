@@ -211,7 +211,7 @@ class BaseModel(ABC):
             case "nearest_neighbours":
                 if "quantile" not in kwargs:
                     raise ValueError("nearest_neighbours method requires a quantile")
-                quantile = kwargs["quantile"]
+                quantile = kwargs.get("quantile", 0.7)
                 if not 0.0 <= quantile <= 1.0:
                     raise ValueError("quantile must be between 0 and 1, inclusively")
                 p = kwargs.get("p", 2.0)
