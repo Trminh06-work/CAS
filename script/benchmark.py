@@ -41,7 +41,9 @@ sys.path.insert(0, HERE)            # run_experiment
 
 import numpy as np
 
-AS_DIR = os.path.join(HERE, "results", "results")                   # the sweep's per-task npz
+AS_DIR = next((d for d in (os.path.join(HERE, "results"),
+                           os.path.join(HERE, "results", "results"))
+               if glob.glob(os.path.join(d, "*.npz"))), os.path.join(HERE, "results"))
 OWN = os.path.join(HERE, "results", "benchmark")                    # everything this script makes
 REF_DIR = os.path.join(OWN, "ref_fronts")                           # its own, not analysis/ref_fronts
 MOEA_DIR = os.path.join(OWN, "moea_runs")                           # its MOEA runs
@@ -57,19 +59,21 @@ CHUNK = 2048            # rows of the pairwise distance matrix held at once
 ND_BLOCK = 1024         # rows per block in the non-dominated filter, nd_torch's own default
 
 BUDGET = 100_000                            # job.conf's max_eval, so both families spend the same
-N_DIM = 10
+DIMS = (20, 30)
 SEEDS = (0, 1, 2, 3, 4)
 # ALGORITHMS = ("moead", "nsga2", "nsga3", "sms")
-ALGORITHMS = ("moead",)
+ALGORITHMS = ("moead", "nsga2")
 SOLVERS = ("COBYQA", "SLSQP", "Powell", "COBYLA")          # None = every solver in the csv, or a subset: ("COBYQA", "SLSQP", "Powell")
-SPLIT = ("problem", "n_obj")   # table columns; ("n_obj",) pools the problems into one table
-PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6}     # das-dennis -> 100, 91, 120, 210 directions
+SPLIT = ("n_dim", "n_obj")     # one table per n_dim spanning n_obj; ("n_obj",) pools everything
+PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6,     # das-dennis -> 100, 91, 120, 210 directions
+              6: 4, 7: 4, 8: 3}             #           -> 126, 210, 120
 POP = 100                                   # NSGA-II and SMS-EMOA, which take a size not directions
 WORKERS = 4                                 # --build only; scoring stays in one process
 
 FIELDS = ["family", "method", "problem", "n_dim", "n_obj", "seed", "solver", "archive",
           "hv", "gd", "igd", "gd_norm", "igd_norm", "n_ref", "ref_seed", "p_gd", "p_igd"]
-KEY = ("family", "method", "problem", "n_obj", "seed", "solver")
+KEY = ("family", "method", "problem", "n_dim", "n_obj", "seed", "solver")
+CELL = ["problem", "n_dim", "n_obj"]        # what a rank is taken within - one problem instance
 # the indicators the summary tabulates -> (rank ascending?, how to read it). hv must be present:
 # it is what the cell rank is taken on. ascending = False puts the largest value at rank 1.
 REPORTED = {"hv":       (False, "higher is better"),
@@ -77,7 +81,7 @@ REPORTED = {"hv":       (False, "higher is better"),
             "gd_norm":  (True,  "lower is better"),
             "archive":  (False, "front size, not a score")}
 PROBS = [f"WFG{i}" for i in range(1, 10)]
-OBJS = (2, 3, 4, 5)
+OBJS = (6, 7, 8)
 
 
 def nadir(n_obj):
@@ -90,12 +94,12 @@ def box(n_obj, pad = PAD):
     return (1.0 + pad) * nadir(n_obj)
 
 
-def reference_front(problem, n_obj, n = N_REF, seed = REF_SEED):
+def reference_front(problem, n_dim, n_obj, n = N_REF, seed = REF_SEED):
     """
         The true front, from WFG's analytic Pareto set rather than pymoo's Monte-Carlo
         pareto_front() - which is unseeded below m = 4 and raises above m = 3.
     """
-    file = os.path.join(REF_DIR, f"{problem}_m{n_obj}_n{n}_s{seed}.npz")
+    file = os.path.join(REF_DIR, f"{problem}_d{n_dim}_m{n_obj}_n{n}_s{seed}.npz")
     if os.path.exists(file):
         with np.load(file) as handle:
             return handle["R"]
@@ -103,7 +107,7 @@ def reference_front(problem, n_obj, n = N_REF, seed = REF_SEED):
     import run_experiment
     from core.nd_torch import non_dominated_mask_gpu
 
-    inner = run_experiment.build_problem(problem, N_DIM, n_obj, run_experiment.read_conf(CONF)).inner
+    inner = run_experiment.build_problem(problem, n_dim, n_obj, run_experiment.read_conf(CONF)).inner
     # _calc_pareto_set does not forward random_state, so the sampler is called directly
     K = inner._rand_optimal_position(n, random_state = np.random.default_rng(seed))
     X = np.vstack([inner._calc_pareto_set_extremes(), inner._positional_to_optimal(K)])
@@ -164,16 +168,16 @@ def algorithm_for(algo, n_obj):
     raise ValueError(f"unknown algorithm {algo}")
 
 
-def moea_file(algo, problem, n_obj, seed):
-    "where a cached MOEA run lives: <PROBLEM>_m<M>/<algo>_s<SEED>.npz"
-    return os.path.join(MOEA_DIR, f"{problem}_m{n_obj}", f"{algo}_s{seed}.npz")
+def moea_file(algo, problem, n_dim, n_obj, seed):
+    "where a cached MOEA run lives: <PROBLEM>_d<D>_m<M>/<algo>_s<SEED>.npz"
+    return os.path.join(MOEA_DIR, f"{problem}_d{n_dim}_m{n_obj}", f"{algo}_s{seed}.npz")
 
 
-def run_moea(algo, problem, n_obj, seed, budget = BUDGET):
+def run_moea(algo, problem, n_dim, n_obj, seed, budget = BUDGET):
     """
         Run one MOEA on this problem and return its archive front, caching it as npz.
     """
-    file = moea_file(algo, problem, n_obj, seed)
+    file = moea_file(algo, problem, n_dim, n_obj, seed)
     if os.path.exists(file):
         with np.load(file) as handle:
             return handle["PF"]
@@ -182,7 +186,7 @@ def run_moea(algo, problem, n_obj, seed, budget = BUDGET):
     import run_experiment
     from core.nd_torch import non_dominated_mask_gpu
 
-    inner = run_experiment.build_problem(problem, N_DIM, n_obj, run_experiment.read_conf(CONF))
+    inner = run_experiment.build_problem(problem, n_dim, n_obj, run_experiment.read_conf(CONF))
     if inner.n_obj != n_obj:
         raise ValueError(f"{problem} builds {inner.n_obj} objectives, asked for {n_obj}")
 
@@ -205,9 +209,9 @@ def run_moea(algo, problem, n_obj, seed, budget = BUDGET):
 
 def _build_one(job):
     "one --build task, at module level so a spawned worker can unpickle it"
-    algo, problem, n_obj, seed = job
+    algo, problem, n_dim, n_obj, seed = job
     t0 = time.perf_counter()
-    PF = run_moea(algo, problem, n_obj, seed)
+    PF = run_moea(algo, problem, n_dim, n_obj, seed)
     return job, len(PF), time.perf_counter() - t0
 
 
@@ -225,9 +229,10 @@ def build(workers = WORKERS, algorithms = ALGORITHMS):
                 "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[var] = "1"
 
-    grid = [(a, p, m, s) for a in algorithms for p in PROBS for m in OBJS for s in SEEDS]
+    grid = [(a, p, d, m, s) for a in algorithms for p in PROBS for d in DIMS
+            for m in OBJS for s in SEEDS]
     todo = [j for j in grid if not os.path.exists(moea_file(*j))]
-    todo.sort(key = lambda j: (j[0] != "sms", -j[2]))       # SMS-EMOA first, highest m first
+    todo.sort(key = lambda j: (j[0] != "sms", -j[3]))       # SMS-EMOA first, highest m first
     print(f"{len(grid)} MOEA runs, {len(todo)} to run at {BUDGET:,} evaluations each, "
           f"{workers} workers", flush = True)
     if not todo:
@@ -237,8 +242,8 @@ def build(workers = WORKERS, algorithms = ALGORITHMS):
     with ProcessPoolExecutor(max_workers = workers, mp_context = mp.get_context("spawn"),
                              max_tasks_per_child = 1) as pool:
         for k, (job, n_pf, wall) in enumerate(pool.map(_build_one, todo), 1):
-            algo, problem, n_obj, seed = job
-            print(f"  {k:>3}/{len(todo)}  {algo:6} {problem} m{n_obj} s{seed}: "
+            algo, problem, n_dim, n_obj, seed = job
+            print(f"  {k:>3}/{len(todo)}  {algo:6} {problem} d{n_dim} m{n_obj} s{seed}: "
                   f"front {n_pf:>6}, {wall:7.1f}s   [{time.perf_counter() - t0:.0f}s total]",
                   flush = True)
 
@@ -261,11 +266,12 @@ def jobs(as_dir):
             out.append(dict(family = "as", method = model, problem = problem, n_dim = int(n_dim),
                             n_obj = int(n_obj), seed = int(seed), solver = solver))
 
-    out += [dict(family = "moea", method = a, problem = p, n_dim = N_DIM, n_obj = m,
+    out += [dict(family = "moea", method = a, problem = p, n_dim = d, n_obj = m,
                  seed = s, solver = "")
-            for a in ALGORITHMS for p in PROBS for m in OBJS for s in SEEDS]
+            for a in ALGORITHMS for p in PROBS for d in DIMS for m in OBJS for s in SEEDS]
 
-    out.sort(key = lambda j: (j["problem"], j["n_obj"], j["family"], j["method"], j["seed"]))
+    out.sort(key = lambda j: (j["problem"], j["n_dim"], j["n_obj"], j["family"],
+                              j["method"], j["seed"]))
     return out
 
 
@@ -282,7 +288,7 @@ def archive_of(job, as_dir):
     import run_experiment
 
     if job["family"] == "moea":
-        PF = run_moea(job["method"], job["problem"], job["n_obj"], job["seed"])
+        PF = run_moea(job["method"], job["problem"], job["n_dim"], job["n_obj"], job["seed"])
     else:
         file = os.path.join(as_dir, f"{job['method']}_{job['problem']}_d{job['n_dim']}"
                                     f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}.npz")
@@ -334,10 +340,11 @@ def main(as_dir, out):
         if new:
             writer.writeheader()
         for k, job in enumerate(todo, 1):
-            if (job["problem"], job["n_obj"]) != key:
-                key = (job["problem"], job["n_obj"])
-                R, scale, ref = reference_front(*key), nadir(key[1]), box(key[1])
-                print(f"  {key[0]} m{key[1]}: reference front {len(R)} points", flush = True)
+            if (job["problem"], job["n_dim"], job["n_obj"]) != key:
+                key = (job["problem"], job["n_dim"], job["n_obj"])
+                R, scale, ref = reference_front(*key), nadir(key[2]), box(key[2])
+                print(f"  {key[0]} d{key[1]} m{key[2]}: reference front {len(R)} points",
+                      flush = True)
             try:
                 writer.writerow(score(job, as_dir, R, scale, ref))
                 fh.flush()
@@ -358,7 +365,7 @@ def ranked(t, metrics = REPORTED):
     """
     import pandas as pd
 
-    cell = ["problem", "n_obj"]
+    cell = CELL
     label = f"median-of-{t[t.family == 'moea'].seed.nunique()}"
     AS = (t[t.family == "as"][cell + ["family", "method", "solver"] + list(metrics)]
             .assign(config = lambda f: f.method + "/" + f.solver))
@@ -411,7 +418,7 @@ def summary(out):
     print()
 
     # the rank view, and the only view: Robust to the reference box in a way raw hv is not
-    cell = ["problem", "n_obj"]
+    cell = CELL
     d = ranked(t)
     sizes = d.groupby(cell).size()
     n, n_as = int(sizes.iloc[0]), int(d[d.family == "as"].groupby(cell).size().iloc[0])
@@ -451,12 +458,13 @@ def refs_only():
         Build and cache every reference front, and check the box that the whole comparison
         rests on: no true-front point may lie outside 1.1 x the analytic nadir.
     """
-    print(f"{'problem':8} {'m':>2} {'|R|':>7} {'worst max / 2i':>15}")
+    print(f"{'problem':8} {'d':>3} {'m':>2} {'|R|':>7} {'worst max / 2i':>15}")
     for problem in PROBS:
-        for n_obj in OBJS:
-            R = reference_front(problem, n_obj)
-            print(f"{problem:8} {n_obj:>2} {len(R):>7} {(R / nadir(n_obj)).max():>15.3f}",
-                  flush = True)
+        for n_dim in DIMS:
+            for n_obj in OBJS:
+                R = reference_front(problem, n_dim, n_obj)
+                print(f"{problem:8} {n_dim:>3} {n_obj:>2} {len(R):>7} "
+                      f"{(R / nadir(n_obj)).max():>15.3f}", flush = True)
 
 
 if __name__ == "__main__":
