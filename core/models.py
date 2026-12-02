@@ -5,6 +5,7 @@ from scipy.optimize import minimize, nnls
 from scipy.optimize import direct
 from scipy.spatial import cKDTree
 from .tests import Problem
+from pymoo.util.ref_dirs import get_reference_directions
 
 import pyfmtools as fm
 from .choquetreg import ChoquetReg
@@ -17,11 +18,30 @@ class _BudgetSpent(Exception):
     "raised by F() when max_eval is reached - the one place evaluations are counted"
 
 
+# das-dennis grows as C(p + m - 1, m - 1), avoid sets of reference directions exploding:
+PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6, 6: 4, 7: 4}
+
+
+def angle(u, v):
+    """
+        The angle in radians between two rays from the origin - [0, pi/2] for non-negative
+        vectors, 0 when they are parallel => no penalty.
+    """
+    u = np.asarray(u, dtype = float).ravel()
+    v = np.asarray(v, dtype = float).ravel()
+    nu, nv = np.linalg.norm(u), np.linalg.norm(v)
+    if nu == 0.0 or nv == 0.0:
+        return 0.0
+    # ensure within [-1, 1] => never returns NaN
+    return float(np.arccos(np.clip(u @ v / (nu * nv), -1.0, 1.0)))
+
+
 class BaseModel(ABC):
     def __init__(self,
         problem: Problem = None, random_state: int = 42, w0: np.ndarray = None,
         max_iter: int = 50, max_eval: int = 100_000, tol: float = 1e-3, solver: str = "L-BFGS-B",
-        subsample: str = None, subsample_kwargs: dict = None
+        subsample: str = None, subsample_kwargs: dict = None,
+        ref_dirs: np.ndarray = None
     ):
         if problem is None:
             raise ValueError("Problem is not specified")
@@ -41,6 +61,10 @@ class BaseModel(ABC):
         self.subsample_kwargs: dict = dict(subsample_kwargs or {})
         self.PF_fit: np.ndarray = None          # the subset of PF learn_weight() is fitted on - (K', PF_dim)
         self.w: np.ndarray = np.ones(self.PF_dim) / self.PF_dim if w0 is None else np.asarray(w0, dtype = float)       # weight vector for scalarisation
+        # reference directions to expand coverage, default to das-dennis
+        self.ref_dirs = (np.asarray(ref_dirs, dtype = float) if ref_dirs is not None else
+                         get_reference_directions("das-dennis", self.PF_dim,
+                                                  n_partitions = PARTITIONS.get(self.PF_dim, 3))) # 3 whenever >7 n_obj
 
         self._worst: np.ndarray = None          # worst point of the current archive - the utility offset
         self.state_hist: dict = {}              # iteration -> what scalarise() needs besides w
@@ -108,7 +132,7 @@ class BaseModel(ABC):
             self._set_state(live)
 
 
-    def F(self, x, w):
+    def F(self, x, w, ref_dir = None):
         if self.num_func_eval >= self.max_eval:     # the budget is spent - abandon the solver call
             raise _BudgetSpent
 
@@ -123,7 +147,10 @@ class BaseModel(ABC):
         obj_vec = np.asarray(self.problem.evaluate(x), dtype = float)   # Evaluate the multi-objectives
         F_val = float(self.scalarise(obj_vec, w))                       # Scalarisation subject to the weight vector
 
-        # Save the history
+        if ref_dir is not None:
+            F_val += angle(obj_vec / self._worst, ref_dir)    # the angle to the reference ray, as a penalty
+
+        # Save the history - scal_hist is what the solver saw, so the penalty is already in
         self.obj_hist = obj_vec[None, :] if self.obj_hist is None else np.vstack([self.obj_hist , obj_vec])
         self.dec_hist = x[None, :] if self.dec_hist is None else np.vstack([self.dec_hist, x])
         self.w_hist = w[None, :] if self.w_hist is None else np.vstack([self.w_hist, w])
@@ -274,19 +301,11 @@ class BaseModel(ABC):
         self.state_hist[0] = self._state()      # before any fit - the plain weighted sum
         if callback is not None:
             callback(self, "learn")
-        # Other NLP solvers
-        # x0 = self.rng.random(self.PS_dim)
-        # minimize(self.F, x0, args = (self.w,), method = self.solver, bounds = bounds, tol = self.tol)
 
         # DIRECT solver
         # Use the given weight vector first
         self._search(lambda: direct(self.F, args = (self.w,),  # solve using scalarised F
                                     bounds = bounds, maxiter = self.PS_dim * 20))
-        # Then apply multi-start weight vectors
-        # for _ in range(self.max_iter * 100):
-        #     w = self.rng.dirichlet(np.ones(self.PF_dim))     # no repeated vector, \sum_{w_i} = 1 and w_i > 0
-        #     direct(self.F, args = (w,),  # solve using scalarised F
-        #             bounds = bounds, maxiter = self.max_iter * 10)
 
         # Filter out the non-dominated points obtained -> current PF and PS approximation
         self.filter_PF_PS(self.subsample, **self.subsample_kwargs)
@@ -310,10 +329,12 @@ class BaseModel(ABC):
 
             # Step 2: Optimise subject to the learnt weight
             if it % 5 == 0:
-                # DIRECT solver
-                # -> no need multi-start
-                self._search(lambda: direct(self.F, args = (self.w,),  # solve using scalarised F
-                                            bounds = bounds, maxiter = self.PS_dim * 20))
+                for ref_dir in self.ref_dirs:   # solve different SOPs wrt ref_dir
+                    x = lo + (hi - lo) * self.rng.random(self.PS_dim)            # random intial point for solver
+                    self._search(lambda: minimize(self.F, x, args = (self.w, ref_dir), method = self.solver,  # solve using scalarised F
+                                                bounds = bounds, tol = self.tol, options={'eps':0.001,'maxiter': 50}))
+                    if self.num_func_eval >= self.max_eval:
+                        break
             else:
                 # Other NLP solvers
                 for _ in range(5 * self.PS_dim):
