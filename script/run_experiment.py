@@ -10,8 +10,7 @@
     A task writes results/<model>_<problem>_d<n_dim>_m<n_obj>_s<seed>_<solver>.{csv,npz}, under --live
     the matching logs/trace_<...>.log - what each iteration learnt and the evaluations it made.
 
-    5 pieces of information about Hypervolume:
-        hv_own      : the HV of that run alone, same reference point (after running a task, i.e. --index #)
+    4 pieces of information about Hypervolume:
         hypervolume : comparable HV using one reference nadir point  (after running --aggregate)
         hv_ref      : the reference nadir point for `hypervolume`    (after running --aggregate)
         hv_rank     : ranking of the runs according to `hypervolume` (after running --aggregate)
@@ -186,8 +185,6 @@ def ref_point(problem):
 
 
 def run(task, conf, results_dir, logs_dir = None, trace_rows = 50, live = False):
-    from core.indicators import hypervolume
-
     model_key, problem_name, n_dim, n_obj, seed, solver = task
     max_iter = int(conf["max_iter"][0])
     max_eval = int(conf["max_eval"][0])
@@ -223,19 +220,17 @@ def run(task, conf, results_dir, logs_dir = None, trace_rows = 50, live = False)
     if trace_path is not None and os.path.exists(trace_path):
         row["trace"] = trace_path
     row["n_func_eval"], row["n_iter"] = int(model.num_func_eval), int(model.iteration)
-    row["archive"], row["hv_own"] = 0, np.nan
+    row["archive"] = 0
 
     if model.PF is not None and len(model.PF):
         PF, row["archive"] = finite(model.PF), len(finite(model.PF))
-        ref = ref_point(problem)        # saved only when it is the problem's, so shared by construction
+        # saved only when it is the problem's, so shared by construction.
+        ref = ref_point(problem)
         np.savez_compressed(os.path.join(results_dir, stem(task) + ".npz"),
                             PF = PF, PS = model.PS, obj_hist = finite(model.obj_hist),
                             iter_hist = model.iter_hist, w_hist = model.w_hist,
                             scal_hist = np.asarray(model.scal_hist, dtype = float),
                             **({} if ref is None else dict(ref = ref)))
-        if len(PF):
-            # hv_own: this run alone, in the problem's own box when it has one, else its own
-            row["hv_own"] = hypervolume(PF, PF.max(0) if ref is None else ref)
 
     return row
 
@@ -340,7 +335,7 @@ def main():
         print(f"task {args.index}: {' '.join(str(part) for part in task)}", flush = True)
         row = run(task, conf, results_dir, logs_dir, args.trace_rows, args.live)
         pd.DataFrame([row]).to_csv(os.path.join(results_dir, stem(task) + ".csv"), index = False)
-        print({k: row[k] for k in ("status", "hv_own", "archive", "n_func_eval", "wallclock")}, flush = True)
+        print({k: row[k] for k in ("status", "archive", "n_func_eval", "wallclock")}, flush = True)
         if "trace" in row:
             print("trace written to", row["trace"], flush = True)
 
