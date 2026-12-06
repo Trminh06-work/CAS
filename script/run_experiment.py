@@ -5,18 +5,11 @@
         python run_experiment.py --conf job.conf --list        the task list, each line led by its index
         python run_experiment.py --conf job.conf --index 7     run task 7 and write its result
         python run_experiment.py --conf job.conf --index 7 --live   ... and trace it as it goes
-        python run_experiment.py --conf job.conf --aggregate   merge the rows -> results/summary.csv
 
     A task writes results/<model>_<problem>_d<n_dim>_m<n_obj>_s<seed>_<solver>.{csv,npz}, under --live
     the matching logs/trace_<...>.log - what each iteration learnt and the evaluations it made.
-
-    4 pieces of information about Hypervolume:
-        hypervolume : comparable HV using one reference nadir point  (after running --aggregate)
-        hv_ref      : the reference nadir point for `hypervolume`    (after running --aggregate)
-        hv_rank     : ranking of the runs according to `hypervolume` (after running --aggregate)
-        hv_models   : number of runs sharing the reference point     (after running --aggregate)
 """
-import argparse, inspect, io, contextlib, glob, os, re, sys, traceback
+import argparse, inspect, io, contextlib, os, re, sys, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))   # the library lives in src/core
@@ -161,7 +154,7 @@ def tasks(conf):
 
 
 def stem(task):
-    # the model goes first and the solver last, so aggregate() matches a key to its group by dropping both
+    # the model goes first and the solver last, so benchmark.py matches a run to its cell by dropping both
     return "{}_{}_d{}_m{}_s{}_{}".format(*task)
 
 
@@ -169,19 +162,6 @@ def finite(A):
     "rows free of nan/inf - an unbounded problem can return either"
     A = np.atleast_2d(A)
     return A[np.all(np.isfinite(A), 1)]
-
-
-def ref_point(problem):
-    """
-        The box the hypervolume is measured in: the problem's own front, widened by 10% of its range.
-
-        None when the problem has no analytical front.
-    """
-    try:
-        pf = finite(problem.pareto_front())
-        return pf.max(0) + 0.1 * (pf.max(0) - pf.min(0))        # +10% to widen the region
-    except Exception:
-        return None
 
 
 def run(task, conf, results_dir, logs_dir = None, trace_rows = 50, live = False):
@@ -220,74 +200,20 @@ def run(task, conf, results_dir, logs_dir = None, trace_rows = 50, live = False)
     if trace_path is not None and os.path.exists(trace_path):
         row["trace"] = trace_path
     row["n_func_eval"], row["n_iter"] = int(model.num_func_eval), int(model.iteration)
-    row["archive"] = 0
 
-    if model.PF is not None and len(model.PF):
-        PF, row["archive"] = finite(model.PF), len(finite(model.PF))
-        # saved only when it is the problem's, so shared by construction.
-        ref = ref_point(problem)
-        np.savez_compressed(os.path.join(results_dir, stem(task) + ".npz"),
-                            PF = PF, PS = model.PS, obj_hist = finite(model.obj_hist),
-                            iter_hist = model.iter_hist, w_hist = model.w_hist,
-                            scal_hist = np.asarray(model.scal_hist, dtype = float),
-                            **({} if ref is None else dict(ref = ref)))
+    wide = lambda A, width: np.empty((0, width)) if A is None or not len(A) else np.asarray(A)
+    PF = finite(wide(model.PF, model.PF_dim))
+    row["archive"] = len(PF)
+
+    # written for every task, failures included, so the directory of npz IS the sweep
+    np.savez_compressed(os.path.join(results_dir, stem(task) + ".npz"),
+                        PF = PF, PS = wide(model.PS, model.PS_dim),
+                        obj_hist = finite(wide(model.obj_hist, model.PF_dim)),
+                        iter_hist = model.iter_hist, w_hist = wide(model.w_hist, model.PF_dim),
+                        scal_hist = np.asarray(model.scal_hist, dtype = float),
+                        **row)
 
     return row
-
-
-def aggregate(results_dir):
-    """
-        A group is: ("problem", "n_dim", "n_obj", "seed") -> comparable among models and solvers
-
-        Merge the per-task rows and compute per-task hypervolume, against the reference point
-        run() saved with the archive: the problem's own front widened by 10%, or - for a problem
-        with no analytical front - the worst value per objective over the non-dominated points,
-        pooled over every model and solver of one (problem, n_dim, n_obj, seed).
-
-        One seed is one experiment: its runs share a reference point, so hv_rank ranks every
-        model x solver run of it against the others. Aggregate across seeds by that rank
-        rather than by averaging the hypervolumes, which are on a per-seed scale.
-    """
-    from core.indicators import hypervolume
-
-    rows = [pd.read_csv(path) for path in sorted(glob.glob(os.path.join(results_dir, "*.csv")))
-            if os.path.basename(path) != "summary.csv"]
-    if not rows:
-        raise SystemExit(f"no per-task csv files in {results_dir}")
-    table = pd.concat(rows, ignore_index = True)
-
-    def load(path):
-        with np.load(path) as handle:       # the archive, and the box run() measured it in
-            return handle["PF"], (handle["ref"] if "ref" in handle else None)
-
-    saved = {key: load(path)
-             for key, path in ((tuple(r), os.path.join(results_dir, stem(tuple(r)) + ".npz"))
-                               for r in table[["model", "problem", "n_dim", "n_obj", "seed", "solver"]].values)
-             if os.path.exists(path)}
-    archives = {key: PF for key, (PF, _) in saved.items()}
-
-    table["hypervolume"] = np.nan
-    # group_key does not include the model or the solver
-    # group_key: ("problem", "n_dim", "n_obj", "seed")
-    for group_key, group in table.groupby(["problem", "n_dim", "n_obj", "seed"]):
-        keys = [k for k in archives if k[1:-1] == group_key]
-        if not keys:
-            continue
-        # every run of a group shares one problem, so they all saved the same reference
-        ref = next((saved[k][1] for k in keys if saved[k][1] is not None),
-                   np.vstack([archives[k] for k in keys]).max(0))
-        table.loc[group.index, "hv_ref"] = " ".join(f"{v:.6g}" for v in ref)
-        table.loc[group.index, "hv_models"] = len(keys)
-        table.loc[group.index, "hypervolume"] = [
-            hypervolume(archives[k], ref) if k in archives else np.nan
-            for k in ((m, *group_key, s) for m, s in zip(group.model, group.solver))]
-
-    table["hv_rank"] = table.groupby(["problem", "n_dim", "n_obj", "seed"])["hypervolume"] \
-                            .rank(ascending = False, method = "min")      # 1 = largest, over every run of the group
-
-    out = os.path.join(results_dir, "summary.csv")
-    table.to_csv(out, index = False)
-    return table, out
 
 
 def main():
@@ -302,8 +228,6 @@ def main():
                         help = "trace the run into logs/trace_<task>.log while it goes")
     parser.add_argument("--trace-rows", type = int, default = 0,
                         help = "points listed per iteration in the trace log; 0 writes all of them")
-    parser.add_argument("--aggregate", action = "store_true",
-                        help = "after the sweep: merge the rows and add the per-seed hypervolume")
     args = parser.parse_args()
 
     conf = read_conf(args.conf)
@@ -317,13 +241,8 @@ def main():
         width = len(str(len(grid) - 1))
         print("\n".join(f"{i:>{width}} " + " ".join(str(part) for part in task)
                         for i, task in enumerate(grid)))
-    elif args.aggregate:
-        table, out = aggregate(results_dir)
-        print(f"{len(table)} rows -> {out}")
-        # the raw hypervolumes are on a per-seed scale, so only the rank averages over seeds
-        print(table.groupby("model")[["hv_rank"]].mean().to_string())
     elif args.index is None:
-        parser.error("give --index, --count, --list or --aggregate")
+        parser.error("give --index, --count or --list")
     elif not 0 <= args.index < len(grid):
         parser.error(f"index {args.index} is outside 0..{len(grid) - 1}")
     else:
