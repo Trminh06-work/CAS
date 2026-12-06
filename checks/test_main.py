@@ -113,12 +113,26 @@ def hv_from_logs(name: str, problem: Problem) -> pd.DataFrame:
 
 # ==================================================== THE HPC GRID ===================================================
 
-def read_grid(path: Path = SRC / "script" / "results" / "summary.csv") -> pd.DataFrame:
-    "one row per task of the cluster sweep, as written by run_experiment.py --aggregate"
-    grid = pd.read_csv(path)
-    # the reference point is stored as text, one number per objective
-    grid["hv_ref"] = [np.fromstring(s, sep = " ") if isinstance(s, str) else s for s in grid.hv_ref]
-    return grid.set_index(["problem", "n_obj", "solver", "model"]).sort_index()
+ROW = ["model", "problem", "n_dim", "n_obj", "seed", "solver", "max_iter", "max_eval",
+       "status", "wallclock", "n_func_eval", "n_iter", "archive"]   # `trace` is a path, not data
+
+
+def as_dir(root: Path = SRC / "script" / "results") -> Path:
+    return next((d for d in (root, root / "results") if any(d.glob("*_d*_m*_s*.npz"))), root)
+
+
+def read_grid(path: Path = None) -> pd.DataFrame:
+    path = as_dir() if path is None else Path(path)
+    rows = []
+    for file in sorted(path.glob("*_d*_m*_s*.npz")):
+        with np.load(file) as handle:               # only the 0-d metadata, never the archive
+            row = {k: handle[k].item() for k in ROW if k in handle}
+        if not row and file.with_suffix(".csv").exists():
+            row = pd.read_csv(file.with_suffix(".csv")).iloc[0].reindex(ROW).to_dict()
+        rows.append(row)
+    if not rows:
+        raise SystemExit(f"no per-task npz in {path} - run the sweep, or pass its directory")
+    return pd.DataFrame(rows).set_index(["problem", "n_obj", "solver", "model"]).sort_index()
 
 
 grid = read_grid()
