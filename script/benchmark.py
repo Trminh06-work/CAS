@@ -340,6 +340,29 @@ def conf_job(index, conf = CONF):
                 n_obj = n_obj, seed = seed, solver = solver)
 
 
+def merge(out, where = ("hv", "gd")):
+    """
+        Fold the per-task csv an array left behind into the one file everything else reads.
+        The tasks write separately as several of them appending to one file is not atomic on a shared disk.
+    """
+    import pandas as pd
+
+    parts = sorted(p for d in where for p in glob.glob(os.path.join(OWN, d, "*.csv")))
+    if not parts:
+        raise SystemExit(f"no per-task csv under {os.path.relpath(OWN, HERE)}/{{{','.join(where)}}}")
+
+    old = [pd.read_csv(out)] if os.path.exists(out) else []
+    table = pd.concat([pd.read_csv(p) for p in parts] + old, ignore_index = True)
+    merged = table.groupby(list(KEY), as_index = False).first()[FIELDS]
+    merged.to_csv(out, index = False)
+
+    print(f"{len(parts)} per-task csv + {sum(map(len, old))} rows already there -> "
+          f"{len(merged)} runs")
+    print(f"  with hv {merged.hv.notna().sum()}, with gd/igd {merged.gd.notna().sum()}, "
+          f"with both {(merged.hv.notna() & merged.gd.notna()).sum()}")
+    print(f"written to {os.path.relpath(out, HERE)}")
+
+
 def main(as_dir, out, metrics, index = None, conf = CONF):
     hv_only = metrics == "hv"
     todo = jobs(as_dir) if index is None else [conf_job(index, conf)]
@@ -437,6 +460,10 @@ def summary(out):
 
     if not os.path.exists(out):
         raise SystemExit(f"no {out} yet - run the scoring pass first")
+    waiting = sum(len(glob.glob(os.path.join(OWN, d, "*.csv"))) for d in ("hv", "gd"))
+    if waiting:
+        print(f"NOTE {waiting} per-task csv are not in {os.path.basename(out)} yet - "
+              f"run --merge to fold them in\n")
     full = pd.read_csv(out)
     t = full[(full.family.eq("as") & (full.solver.isin(SOLVERS) if SOLVERS else True))
              | full.method.isin(ALGORITHMS)]
@@ -512,6 +539,8 @@ if __name__ == "__main__":
     parser.add_argument("--conf", default = CONF, help = "the experiment conf --index reads")
     parser.add_argument("--index", type = int,
                         help = "score one task of the conf, by its run_experiment.py index")
+    parser.add_argument("--merge", action = "store_true",
+                        help = "fold the per-task csv an array left into benchmark.csv, and exit")
     parser.add_argument("--metrics", choices = ("hv", "gd-igd"),
                         help = "which half of the work this job does; there is no default")
     args = parser.parse_args()
@@ -522,6 +551,8 @@ if __name__ == "__main__":
         build(args.workers)
     elif args.summary:
         summary(args.out)
+    elif args.merge:
+        merge(args.out)
     elif args.metrics is None:
         parser.error("--metrics hv or --metrics gd-igd")
     else:
