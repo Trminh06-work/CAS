@@ -50,13 +50,13 @@ MOEA_DIR = os.path.join(OWN, "moea_runs")                           # its MOEA r
 OUT = os.path.join(OWN, "benchmark.csv")
 CONF = os.path.join(HERE, "job.conf")
 
-N_REF = 50_000          # samples of the Pareto set, before the non-dominated filter
+N_REF = 1_000_000       # samples of the Pareto set, before the non-dominated filter
 REF_SEED = 0            # makes the reference front reproducible, unlike pymoo's own
 P_GD = 1                # pymoo's convention: the mean over the minima
 P_IGD = 1
 PAD = 0.10              # the box is the nadir widened by this much
 CHUNK = 2048            # rows of the pairwise distance matrix held at once
-ND_BLOCK = 1024         # rows per block in the non-dominated filter, nd_torch's own default
+ND_BLOCK = 128          # rows per block in the non-dominated filter
 
 BUDGET = 100_000                            # job.conf's max_eval, so both families spend the same
 DIMS = (20, 30)
