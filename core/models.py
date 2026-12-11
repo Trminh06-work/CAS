@@ -279,8 +279,11 @@ class BaseModel(ABC):
         t0 = time.perf_counter()
         try:
             call()
-        except Exception:
-            if self.num_func_eval < self.max_eval:
+        except Exception as exc:
+            spent = exc
+            while spent is not None and not isinstance(spent, _BudgetSpent):
+                spent = spent.__cause__
+            if spent is None:
                 raise
         finally:
             self._tick("search", t0)
