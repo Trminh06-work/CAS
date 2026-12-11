@@ -271,7 +271,7 @@ def jobs(as_dir):
             for a in ALGORITHMS for p in PROBS for d in DIMS for m in OBJS for s in SEEDS]
 
     out.sort(key = lambda j: (j["problem"], j["n_dim"], j["n_obj"], j["family"],
-                              j["method"], j["seed"]))
+                              j["method"], j["seed"], j["solver"]))
     return out
 
 
@@ -288,7 +288,11 @@ def archive_of(job, as_dir):
     import run_experiment
 
     if job["family"] == "moea":
-        PF = run_moea(job["method"], job["problem"], job["n_dim"], job["n_obj"], job["seed"])
+        made = (job["method"], job["problem"], job["n_dim"], job["n_obj"], job["seed"])
+        if not os.path.exists(moea_file(*made)):    # read, never run: on an array a cache miss
+            raise FileNotFoundError(                # would start a 100k-evaluation pymoo run
+                f"{os.path.basename(moea_file(*made))} is not cached - run --build")
+        PF = run_moea(*made)
     else:
         file = os.path.join(as_dir, f"{job['method']}_{job['problem']}_d{job['n_dim']}"
                                     f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}.npz")
@@ -298,37 +302,57 @@ def archive_of(job, as_dir):
 
 
 def score(job, as_dir, R, scale, ref):
-    "one run: its hypervolume in the common box, and its distances to the shared front"
-    from core import gd_torch
-    from core.indicators import hypervolume
-
+    """
+        One run, on whichever indicators this job was asked for: `ref` is None when the
+        hypervolume is not wanted, `R` is None when the distances to the front are not.
+    """
     A = archive_of(job, as_dir)
     row = {k: job[k] for k in ("family", "method", "problem", "n_dim", "n_obj", "seed", "solver")}
-    row.update(archive = len(A), n_ref = len(R), ref_seed = REF_SEED, p_gd = P_GD, p_igd = P_IGD)
-    if not len(A):                      # a run whose whole front is non-finite
-        row.update(hv = 0.0, gd = np.nan, igd = np.nan, gd_norm = np.nan, igd_norm = np.nan)
-        return row
-    row.update(hv = hypervolume(A, ref),
-               gd = gd_torch.gd_gpu(A, R, p = P_GD, chunk_size = CHUNK),
-               igd = gd_torch.igd_gpu(A, R, p = P_IGD, chunk_size = CHUNK),
-               gd_norm = gd_torch.gd_gpu(A / scale, R / scale, p = P_GD, chunk_size = CHUNK),
-               igd_norm = gd_torch.igd_gpu(A / scale, R / scale, p = P_IGD, chunk_size = CHUNK))
+    row.update(archive = len(A), n_ref = np.nan if R is None else len(R),
+               ref_seed = REF_SEED, p_gd = P_GD, p_igd = P_IGD,
+               hv = np.nan, gd = np.nan, igd = np.nan, gd_norm = np.nan, igd_norm = np.nan)
+
+    if ref is not None:                 # --metrics hv: CPU, and no reference front is read
+        from core.indicators import hypervolume
+        row["hv"] = hypervolume(A, ref) if len(A) else 0.0  # a wholly non-finite front scores 0
+    if R is not None and len(A):        # --metrics gd-igd: the GPU half, against the 1M front
+        from core import gd_torch
+        row.update(gd = gd_torch.gd_gpu(A, R, p = P_GD, chunk_size = CHUNK),
+                   igd = gd_torch.igd_gpu(A, R, p = P_IGD, chunk_size = CHUNK),
+                   gd_norm = gd_torch.gd_gpu(A / scale, R / scale, p = P_GD, chunk_size = CHUNK),
+                   igd_norm = gd_torch.igd_gpu(A / scale, R / scale, p = P_IGD, chunk_size = CHUNK))
     return row
 
 
-def main(as_dir, out):
-    from core import gd_torch
+def conf_job(index, conf = CONF):
+    """
+        One run of an experiment conf: (model, problem, n_dim, n_obj, seed, solver)
+    """
+    import run_experiment
 
-    todo = jobs(as_dir)
+    grid = run_experiment.tasks(run_experiment.read_conf(conf))
+    if not 0 <= index < len(grid):
+        raise SystemExit(f"--index {index} is outside 0..{len(grid) - 1} for {os.path.basename(conf)}")
+    model, problem, n_dim, n_obj, seed, solver = grid[index]
+    return dict(family = "as", method = model, problem = problem, n_dim = n_dim,
+                n_obj = n_obj, seed = seed, solver = solver)
+
+
+def main(as_dir, out, metrics, index = None, conf = CONF):
+    hv_only = metrics == "hv"
+    todo = jobs(as_dir) if index is None else [conf_job(index, conf)]
     have = done(out)
     n_as = sum(j["family"] == "as" for j in todo)
     todo = [j for j in todo if tuple(str(j[k]) for k in KEY) not in have]
 
-    print(f"device {gd_torch.get_device()} | |R| {N_REF} seed {REF_SEED} | "
-          f"GD p={P_GD}, IGD p={P_IGD} | box = {1 + PAD:.2f} x nadir")
+    print(f"metrics {metrics} | box = {1 + PAD:.2f} x nadir"
+          f"{'' if hv_only else f' | |R| {N_REF} seed {REF_SEED}, GD p={P_GD}, IGD p={P_IGD}'}")
     print(f"{n_as} as runs found; {len(todo)} to score, {len(have)} already done", flush = True)
     if not todo:
         return
+    if not hv_only:
+        from core import gd_torch
+        print(f"device {gd_torch.get_device()}", flush = True)
 
     os.makedirs(os.path.dirname(out) or ".", exist_ok = True)
     new = not os.path.exists(out)
@@ -342,9 +366,13 @@ def main(as_dir, out):
         for k, job in enumerate(todo, 1):
             if (job["problem"], job["n_dim"], job["n_obj"]) != key:
                 key = (job["problem"], job["n_dim"], job["n_obj"])
-                R, scale, ref = reference_front(*key), nadir(key[2]), box(key[2])
-                print(f"  {key[0]} d{key[1]} m{key[2]}: reference front {len(R)} points",
-                      flush = True)
+                scale = nadir(key[2])
+                # each reference is None when its own indicator is not this job's work
+                ref = box(key[2]) if hv_only else None
+                R = None if hv_only else reference_front(*key)
+                if R is not None:
+                    print(f"  {key[0]} d{key[1]} m{key[2]}: reference front {len(R)} points",
+                          flush = True)
             try:
                 writer.writerow(score(job, as_dir, R, scale, ref))
                 fh.flush()
@@ -476,6 +504,11 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type = int, default = WORKERS, help = "--build only")
     parser.add_argument("--summary", action = "store_true", help = "print the comparison and exit")
     parser.add_argument("--refs-only", action = "store_true", help = "build the reference fronts")
+    parser.add_argument("--conf", default = CONF, help = "the experiment conf --index reads")
+    parser.add_argument("--index", type = int,
+                        help = "score one task of the conf, by its run_experiment.py index")
+    parser.add_argument("--metrics", choices = ("hv", "gd-igd"),
+                        help = "which half of the work this job does; there is no default")
     args = parser.parse_args()
 
     if args.refs_only:
@@ -484,5 +517,7 @@ if __name__ == "__main__":
         build(args.workers)
     elif args.summary:
         summary(args.out)
+    elif args.metrics is None:
+        parser.error("--metrics hv or --metrics gd-igd")
     else:
-        main(args.as_dir, args.out)
+        main(args.as_dir, args.out, args.metrics, args.index, args.conf)
