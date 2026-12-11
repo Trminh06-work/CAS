@@ -1,10 +1,11 @@
 """
     Score adaptive scalarisation and the pymoo MOEAs on one footing: HV, GD and IGD per run.
 
-        python benchmark.py                score every run not already in the csv
-        python benchmark.py --build        run and cache the MOEA grid in parallel, score nothing
-        python benchmark.py --summary      print the comparison from the csv
-        python benchmark.py --refs-only    build the reference fronts and check the box
+        python benchmark.py --metrics hv       score the hypervolume: CPU, reads no front
+        python benchmark.py --metrics gd-igd   score the distances: GPU, needs the 1M fronts
+        python benchmark.py --build            run and cache the MOEA grid in parallel, score nothing
+        python benchmark.py --summary          print the comparison from the csv
+        python benchmark.py --refs-only        build the reference fronts and check the box
 
     WHAT MAKES THE TWO COMPARABLE
 
@@ -25,6 +26,7 @@
 
       GD and IGD use p = 1.
       THE ORDERING IS THE RANK, NOT RAW HV.
+      One run can hold SEVERAL ROWS - the two --metrics jobs each write their own, filling their own columns and ranked() medians per configuration.
 """
 import argparse
 import csv
@@ -395,7 +397,9 @@ def ranked(t, metrics = REPORTED):
 
     cell = CELL
     label = f"median-of-{t[t.family == 'moea'].seed.nunique()}"
-    AS = (t[t.family == "as"][cell + ["family", "method", "solver"] + list(metrics)]
+    AS = (t[t.family == "as"].groupby(cell + ["family", "method", "solver"],
+                                      as_index = False)[list(metrics)]
+            .median()
             .assign(config = lambda f: f.method + "/" + f.solver))
     MO = (t[t.family == "moea"].groupby(cell + ["family", "method"], as_index = False)[list(metrics)]
                                .median()
@@ -436,8 +440,9 @@ def summary(out):
     full = pd.read_csv(out)
     t = full[(full.family.eq("as") & (full.solver.isin(SOLVERS) if SOLVERS else True))
              | full.method.isin(ALGORITHMS)]
-    print(f"{len(t)} runs: {(t.family == 'as').sum()} as, {(t.family == 'moea').sum()} moea "
-          f"({', '.join(ALGORITHMS)})")
+    u = t.drop_duplicates(list(KEY))    # a run holds one row per job that scored it
+    print(f"{len(u)} runs on {len(t)} rows: {(u.family == 'as').sum()} as, "
+          f"{(u.family == 'moea').sum()} moea ({', '.join(ALGORITHMS)})")
     left = sorted(set(full.loc[full.family == "moea", "method"]) - set(ALGORITHMS))
     left += sorted(set(full.loc[full.family == "as", "solver"]) - set(SOLVERS or ())) if SOLVERS else []
     if left:
