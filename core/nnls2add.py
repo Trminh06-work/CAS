@@ -175,8 +175,8 @@ class Fit2add:
         self.device=device
         self.iters=iters
         self.K, self.n = X.shape
-        if self.n < 3:
-            raise ValueError("need n >= 3 criteria")
+        if self.n < 2:
+            raise ValueError("need n >= 2 criteria")
         idx_i, idx_j=self.make_pair_indices(self.n)
         self.idx_i = idx_i.to(device)
         self.idx_j = idx_j.to(device)
