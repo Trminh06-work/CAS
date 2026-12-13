@@ -252,34 +252,6 @@ class Fit2add:
         idx_j = torch.tensor([j for i,j in pairs], dtype=torch.long)
         return idx_i, idx_j        
 
-    def make_design_matrix(self, Z, chunk=None): #may be better build_design, as it uses min max
-        """
-        Z: (K, n) data, n >= 3.
-        Returns Phi: (K, n + 2P), P = n(n-1)/2, columns ordered
-        [ x_i (n) | min(x_i, x_j) (P) | max_{l not in {i,j}} x_l (P) ]
-        with pairs in torch.triu_indices order (i < j).
-        """
-        K, n = Z.shape
-        assert n >= 3, "complement of a pair must be non-empty"
-
-        if chunk is not None and K > chunk:
-            return torch.cat([make_design_matrix(Z[s:s + chunk]) for s in range(0, K, chunk)], dim=0)
-        i = self.idx_i.to(Z.device)          # no-op if already on the right device
-        j = self.idx_j.to(Z.device)
-        #i, j = torch.triu_indices(n, n, offset=1, device=Z.device)     # (P,), (P,)
-
-        # pair minima
-        mins = torch.minimum(Z[:, i], Z[:, j])                         # (K, P)
-
-        # complement maxima via top-3
-        v, idx = Z.topk(3, dim=1)                                      # (K, 3) each
-        ex0 = (idx[:, 0:1] == i) | (idx[:, 0:1] == j)                  # (K, P)
-        ex1 = (idx[:, 1:2] == i) | (idx[:, 1:2] == j)
-        maxs = torch.where(~ex0, v[:, 0:1],
-            torch.where(~ex1, v[:, 1:2], v[:, 2:3]))                # (K, P)
-
-        return torch.cat([Z, mins, maxs], dim=1)
-
 
     def build_design(self,Z, idx_i, idx_j, chunk=None):
         """Columns: [ x_i (n) | min(x_i,x_j) (P) | max(x_i,x_j) (P) ]  ->  (K, n + 2P)"""
