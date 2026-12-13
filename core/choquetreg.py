@@ -212,8 +212,9 @@ class ChoquetReg:
 
 
     def __del__(self):
-        if self.env is not None:
+        if fm is not None and self.env is not None:
             fm.fm_free(self.env)
+            self.env = None
 
     def fit_closed_form(self, X, y, use_intercept=True):
         """
