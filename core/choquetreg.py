@@ -4,6 +4,7 @@ import numpy as np
 from itertools import combinations
 from scipy.optimize import linprog
 from scipy.sparse import lil_matrix, csr_matrix, vstack
+from .nnls2add import Fit2add
 
 from scipy.optimize import minimize  # Nelder-Mead, or use cma package for CMA-ES
 
@@ -168,21 +169,28 @@ def solve_lp(Xy, p, enforceone=True):
         return {'success': False, 'message': res.message}
 
 
-def fit(Xy, p, enforceone=True):
+def fit(Xy, p, enforceone = True, device = "cpu", algo = "NNLS"):
     """
     Xy : array (K, n+1)
     p  : scalar penalty
     returns: m as a numpy array (n + C(n,2),) or None if failed
     """
-    result = solve_lp(Xy, p, enforceone)
-    if result['success']:
-        return result['m']
+    if algo == "highs":
+        result = solve_lp(Xy, p, enforceone)
+        if result['success']:
+            return result['m']
+        else:
+            #here you can go back and retry
+            print(f"LP failed: {result['message']}")
+            # print("Retry and ignore the failure message from LP solver")
+            # return solve_lp(Xy, p, enforceone)["m"]
+            return None
     else:
-        #here you can go back and retry
-        print(f"LP failed: {result['message']}")
-        # print("Retry and ignore the failure message from LP solver")
-        # return solve_lp(Xy, p, enforceone)["m"]
-        return None
+        Xy = np.asarray(Xy, dtype = np.float64)
+        X, y = Xy[:, :-1], Xy[:, -1]
+        m = Fit2add().Fit(X, y, tol = 1e-5, device = device, algo = algo,
+                            iters = 5000, enforceone = enforceone)
+        return np.asarray(m.detach().cpu(), dtype = np.float64)
 
 def Choquet2add(n,x,v):
     t=0
