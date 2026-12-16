@@ -73,7 +73,8 @@ POP = 100                                   # NSGA-II and SMS-EMOA, which take a
 WORKERS = 4                                 # --build only; scoring stays in one process
 
 FIELDS = ["family", "method", "problem", "n_dim", "n_obj", "seed", "solver", "archive",
-          "hv", "gd", "igd", "gd_norm", "igd_norm", "n_ref", "ref_seed", "p_gd", "p_igd"]
+          "hv", "gd", "igd", "gd_norm", "igd_norm", "n_ref", "ref_seed", "p_gd", "p_igd",
+          "hv_method", "hv_samples"]     # computehv.py's: an APPROXIMATE hv must not look exact
 KEY = ("family", "method", "problem", "n_dim", "n_obj", "seed", "solver")
 CELL = ["problem", "n_dim", "n_obj"]        # what a rank is taken within - one problem instance
 # the indicators the summary tabulates -> (rank ascending?, how to read it). hv must be present:
@@ -353,7 +354,7 @@ def merge(out, where = ("hv", "gd")):
 
     old = [pd.read_csv(out)] if os.path.exists(out) else []
     table = pd.concat([pd.read_csv(p) for p in parts] + old, ignore_index = True)
-    merged = table.groupby(list(KEY), as_index = False).first()[FIELDS]
+    merged = table.groupby(list(KEY), as_index = False).first().reindex(columns = FIELDS)
     merged.to_csv(out, index = False)
 
     print(f"{len(parts)} per-task csv + {sum(map(len, old))} rows already there -> "
