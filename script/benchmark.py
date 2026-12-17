@@ -318,6 +318,12 @@ def score(job, as_dir, R, scale, ref):
     if ref is not None:                 # --metrics hv: CPU, and no reference front is read
         from core.indicators import hypervolume
         row["hv"] = hypervolume(A, ref) if len(A) else 0.0  # a wholly non-finite front scores 0
+        try:
+            import wfg                      # noqa: F401
+        except ImportError:
+            row["hv_method"] = "exact (moocore)"
+        else:
+            row["hv_method"] = "exact (wfg)"
     if R is not None and len(A):        # --metrics gd-igd: the GPU half, against the 1M front
         from core import gd_torch
         row.update(gd = gd_torch.gd_gpu(A, R, p = P_GD, chunk_size = CHUNK),
@@ -341,6 +347,11 @@ def conf_job(index, conf = CONF):
                 n_obj = n_obj, seed = seed, solver = solver)
 
 
+def hv_name(job):
+    return (f"hv_{job['method']}_{job['problem']}_d{job['n_dim']}"
+            f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}.csv")
+
+
 def merge(out, where = ("hv", "gd")):
     """
         Fold the per-task csv an array left behind into the one file everything else reads.
@@ -348,7 +359,8 @@ def merge(out, where = ("hv", "gd")):
     """
     import pandas as pd
 
-    parts = sorted(p for d in where for p in glob.glob(os.path.join(OWN, d, "*.csv")))
+    parts = sorted(p for d in where for p in glob.glob(os.path.join(OWN, d, "*.csv"))
+                   if os.path.getsize(p))
     if not parts:
         raise SystemExit(f"no per-task csv under {os.path.relpath(OWN, HERE)}/{{{','.join(where)}}}")
 
@@ -367,6 +379,8 @@ def merge(out, where = ("hv", "gd")):
 def main(as_dir, out, metrics, index = None, conf = CONF):
     hv_only = metrics == "hv"
     todo = jobs(as_dir) if index is None else [conf_job(index, conf)]
+    if index is not None and not out.endswith(".csv"):      # --out was given a directory
+        out = os.path.join(out, hv_name(todo[0]))
     have = done(out)
     n_as = sum(j["family"] == "as" for j in todo)
     todo = [j for j in todo if tuple(str(j[k]) for k in KEY) not in have]
