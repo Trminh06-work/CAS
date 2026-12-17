@@ -35,6 +35,7 @@ import os
 import re
 import sys
 import time
+from itertools import product
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.abspath(os.path.join(HERE, ".."))
@@ -171,6 +172,11 @@ def algorithm_for(algo, n_obj):
     raise ValueError(f"unknown algorithm {algo}")
 
 
+def moea_grid(algorithms = ALGORITHMS):
+    "every MOEA run there is: (algorithm, problem, n_dim, n_obj, seed)"
+    return list(product(algorithms, PROBS, DIMS, OBJS, SEEDS))
+
+
 def moea_file(algo, problem, n_dim, n_obj, seed):
     "where a cached MOEA run lives: <PROBLEM>_d<D>_m<M>/<algo>_s<SEED>.npz"
     return os.path.join(MOEA_DIR, f"{problem}_d{n_dim}_m{n_obj}", f"{algo}_s{seed}.npz")
@@ -232,8 +238,7 @@ def build(workers = WORKERS, algorithms = ALGORITHMS):
                 "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[var] = "1"
 
-    grid = [(a, p, d, m, s) for a in algorithms for p in PROBS for d in DIMS
-            for m in OBJS for s in SEEDS]
+    grid = moea_grid(algorithms)
     todo = [j for j in grid if not os.path.exists(moea_file(*j))]
     todo.sort(key = lambda j: (j[0] != "sms", -j[3]))       # SMS-EMOA first, highest m first
     print(f"{len(grid)} MOEA runs, {len(todo)} to run at {BUDGET:,} evaluations each, "
@@ -270,8 +275,7 @@ def jobs(as_dir):
                             n_obj = int(n_obj), seed = int(seed), solver = solver))
 
     out += [dict(family = "moea", method = a, problem = p, n_dim = d, n_obj = m,
-                 seed = s, solver = "")
-            for a in ALGORITHMS for p in PROBS for d in DIMS for m in OBJS for s in SEEDS]
+                 seed = s, solver = "") for a, p, d, m, s in moea_grid()]
 
     out.sort(key = lambda j: (j["problem"], j["n_dim"], j["n_obj"], j["family"],
                               j["method"], j["seed"], j["solver"]))
@@ -286,22 +290,25 @@ def done(out):
         return {tuple(str(row[k]) for k in KEY) for row in csv.DictReader(fh)}
 
 
+def run_id(job):
+    "the sweep's own name for one run - its npz is this, and so is its per-task csv"
+    return (f"{job['method']}_{job['problem']}_d{job['n_dim']}"
+            f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}")
+
+
 def archive_of(job, as_dir):
-    "the front of one run: read from the sweep's npz, or run (or read) the MOEA"
+    "the front of one run, read from the sweep's npz or from the cached MOEA"
     import run_experiment
 
     if job["family"] == "moea":
-        made = (job["method"], job["problem"], job["n_dim"], job["n_obj"], job["seed"])
-        if not os.path.exists(moea_file(*made)):    # read, never run: on an array a cache miss
-            raise FileNotFoundError(                # would start a 100k-evaluation pymoo run
-                f"{os.path.basename(moea_file(*made))} is not cached - run --build")
-        PF = run_moea(*made)
+        file = moea_file(job["method"], job["problem"], job["n_dim"], job["n_obj"], job["seed"])
+        if not os.path.exists(file):        # read, never run: on an array a cache miss would
+            raise FileNotFoundError(        # start a 100k-evaluation pymoo run inside the task
+                f"{os.path.basename(file)} is not cached - run --build")
     else:
-        file = os.path.join(as_dir, f"{job['method']}_{job['problem']}_d{job['n_dim']}"
-                                    f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}.npz")
-        with np.load(file) as handle:
-            PF = handle["PF"]
-    return run_experiment.finite(PF)
+        file = os.path.join(as_dir, run_id(job) + ".npz")
+    with np.load(file) as handle:
+        return run_experiment.finite(handle["PF"])
 
 
 def score(job, as_dir, R, scale, ref):
@@ -311,9 +318,8 @@ def score(job, as_dir, R, scale, ref):
     """
     A = archive_of(job, as_dir)
     row = {k: job[k] for k in ("family", "method", "problem", "n_dim", "n_obj", "seed", "solver")}
-    row.update(archive = len(A), n_ref = np.nan if R is None else len(R),
-               ref_seed = REF_SEED, p_gd = P_GD, p_igd = P_IGD,
-               hv = np.nan, gd = np.nan, igd = np.nan, gd_norm = np.nan, igd_norm = np.nan)
+    row.update(archive = len(A), n_ref = "" if R is None else len(R),
+               ref_seed = REF_SEED, p_gd = P_GD, p_igd = P_IGD)
 
     if ref is not None:                 # --metrics hv: CPU, and no reference front is read
         from core.indicators import hypervolume
@@ -347,11 +353,6 @@ def conf_job(index, conf = CONF):
                 n_obj = n_obj, seed = seed, solver = solver)
 
 
-def hv_name(job):
-    return (f"hv_{job['method']}_{job['problem']}_d{job['n_dim']}"
-            f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}.csv")
-
-
 def merge(out, where = ("hv", "gd")):
     """
         Fold the per-task csv an array left behind into the one file everything else reads.
@@ -380,7 +381,7 @@ def main(as_dir, out, metrics, index = None, conf = CONF):
     hv_only = metrics == "hv"
     todo = jobs(as_dir) if index is None else [conf_job(index, conf)]
     if index is not None and not out.endswith(".csv"):      # --out was given a directory
-        out = os.path.join(out, hv_name(todo[0]))
+        out = os.path.join(out, f"hv_{run_id(todo[0])}.csv")
     have = done(out)
     n_as = sum(j["family"] == "as" for j in todo)
     todo = [j for j in todo if tuple(str(j[k]) for k in KEY) not in have]
@@ -475,7 +476,8 @@ def summary(out):
 
     if not os.path.exists(out):
         raise SystemExit(f"no {out} yet - run the scoring pass first")
-    waiting = sum(len(glob.glob(os.path.join(OWN, d, "*.csv"))) for d in ("hv", "gd"))
+    waiting = sum(bool(os.path.getsize(p)) for d in ("hv", "gd")
+                  for p in glob.glob(os.path.join(OWN, d, "*.csv")))
     if waiting:
         print(f"NOTE {waiting} per-task csv are not in {os.path.basename(out)} yet - "
               f"run --merge to fold them in\n")
@@ -534,12 +536,10 @@ def refs_only():
         rests on: no true-front point may lie outside 1.1 x the analytic nadir.
     """
     print(f"{'problem':8} {'d':>3} {'m':>2} {'|R|':>7} {'worst max / 2i':>15}")
-    for problem in PROBS:
-        for n_dim in DIMS:
-            for n_obj in OBJS:
-                R = reference_front(problem, n_dim, n_obj)
-                print(f"{problem:8} {n_dim:>3} {n_obj:>2} {len(R):>7} "
-                      f"{(R / nadir(n_obj)).max():>15.3f}", flush = True)
+    for problem, n_dim, n_obj in product(PROBS, DIMS, OBJS):
+        R = reference_front(problem, n_dim, n_obj)
+        print(f"{problem:8} {n_dim:>3} {n_obj:>2} {len(R):>7} "
+              f"{(R / nadir(n_obj)).max():>15.3f}", flush = True)
 
 
 if __name__ == "__main__":
