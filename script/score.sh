@@ -56,7 +56,7 @@ echo "Run: $(python run_experiment.py --conf "$CONF" --list | sed -n "$((TASK_ID
 
 # HV computation on CPU
 python benchmark.py --metrics hv --conf "$CONF" --index "$TASK_ID" \
-       --out "results/benchmark/hv/hv_$(printf '%03d' "$TASK_ID").csv"
+       --out "results/benchmark/hv"
 
 # GD/IGD on GPU
 #   python benchmark.py --metrics gd-igd --out results/benchmark/gd/gd.csv
