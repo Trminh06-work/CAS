@@ -271,6 +271,10 @@ def jobs(as_dir):
         match = pattern.fullmatch(os.path.basename(path).removesuffix(".npz"))
         if match:
             model, problem, n_dim, n_obj, seed, solver = match.groups()
+            if int(n_dim) not in DIMS or int(n_obj) not in OBJS:
+                continue
+            if SOLVERS and solver not in SOLVERS:
+                continue
             out.append(dict(family = "as", method = model, problem = problem, n_dim = int(n_dim),
                             n_obj = int(n_obj), seed = int(seed), solver = solver))
 
