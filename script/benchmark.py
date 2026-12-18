@@ -58,7 +58,7 @@ REF_SEED = 0            # makes the reference front reproducible, unlike pymoo's
 P_GD = 1                # pymoo's convention: the mean over the minima
 P_IGD = 1
 PAD = 0.10              # the box is the nadir widened by this much
-CHUNK = 2048            # rows of the pairwise distance matrix held at once
+CHUNK = 512            # rows of the pairwise distance matrix held at once
 ND_BLOCK = 128          # rows per block in the non-dominated filter
 
 BUDGET = 100_000                            # job.conf's max_eval, so both families spend the same
