@@ -59,7 +59,12 @@ python benchmark.py --metrics hv --conf "$CONF" --index "$TASK_ID" \
        --out "results/benchmark/hv"
 
 # GD/IGD on GPU
-#   python benchmark.py --metrics gd-igd --out results/benchmark/gd/gd.csv
+# Run this command, since score.sh doesn't accept without array
+# sbatch --job-name=gd_igd --partition=gpu --gres=gpu:1 --exclude=g48-2gpu-1 \
+#        --cpus-per-task=4 --mem=32000M --time=24:00:00 \
+#        -o logs/gd.out -e logs/gd.err \
+#        --wrap='source ~/.bashrc; conda activate jupyter_env; cd ~/cas/script; \
+#                python benchmark.py --metrics gd-igd --out results/benchmark/gd/gd.csv'
 
 # MOEA on CPU
 #   python benchmark.py --build
