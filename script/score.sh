@@ -1,8 +1,8 @@
 #!/bin/bash
 
 #SBATCH --job-name=HV_score             # exact hypervolume for the archives bash.sh produced
-#SBATCH --array=0-647                   # the SAME range as bash.sh: one task per line of
-#SBATCH --ntasks=1                      #   python run_experiment.py --conf job.conf --list
+#SBATCH --array=0-539                   # MUST match FAMILY below - see the pairing table
+#SBATCH --ntasks=1
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=1               # the hypervolume is single threaded
 #SBATCH --partition=Virtual
@@ -36,6 +36,7 @@ if [[ ! -f benchmark.py ]]; then
 fi
 
 CONF="job.conf"
+FAMILY="moea"
 TASK_ID="${SLURM_ARRAY_TASK_ID:-${1:-}}"
 if [[ -z "$TASK_ID" ]]; then
   echo "No task index: submit with sbatch, or pass one as ./score.sh <index>" >&2
@@ -51,12 +52,14 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"
 
-echo "Task $TASK_ID on $(hostname -s) at $(date)"
-echo "Run: $(python run_experiment.py --conf "$CONF" --list | sed -n "$((TASK_ID + 1))p")"
+echo "Task $TASK_ID ($FAMILY) on $(hostname -s) at $(date)"
+if [[ "$FAMILY" == "as" ]]; then        # --list is the conf's grid, so it has nothing to say
+  echo "Run: $(python run_experiment.py --conf "$CONF" --list | sed -n "$((TASK_ID + 1))p")"
+fi
 
 # HV computation on CPU
 python benchmark.py --metrics hv --conf "$CONF" --index "$TASK_ID" \
-       --out "results/benchmark/hv"
+       --family "$FAMILY" --out "results/benchmark/hv"
 
 # GD/IGD on GPU
 # Run this command, since score.sh doesn't accept without array

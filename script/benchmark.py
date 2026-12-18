@@ -296,8 +296,8 @@ def done(out):
 
 def run_id(job):
     "the sweep's own name for one run - its npz is this, and so is its per-task csv"
-    return (f"{job['method']}_{job['problem']}_d{job['n_dim']}"
-            f"_m{job['n_obj']}_s{job['seed']}_{job['solver']}")
+    return (f"{job['method']}_{job['problem']}_d{job['n_dim']}_m{job['n_obj']}_s{job['seed']}"
+            + (f"_{job['solver']}" if job["solver"] else ""))
 
 
 def archive_of(job, as_dir):
@@ -357,6 +357,16 @@ def conf_job(index, conf = CONF):
                 n_obj = n_obj, seed = seed, solver = solver)
 
 
+def moea_job(index):
+    "one run of the MOEA grid by its moea_grid() position - conf_job for the other family"
+    grid = moea_grid()
+    if not 0 <= index < len(grid):
+        raise SystemExit(f"--index {index} is outside 0..{len(grid) - 1} for the MOEA grid")
+    algo, problem, n_dim, n_obj, seed = grid[index]
+    return dict(family = "moea", method = algo, problem = problem, n_dim = n_dim,
+                n_obj = n_obj, seed = seed, solver = "")
+
+
 def merge(out, where = ("hv", "gd")):
     """
         Fold the per-task csv an array left behind into the one file everything else reads.
@@ -381,9 +391,10 @@ def merge(out, where = ("hv", "gd")):
     print(f"written to {os.path.relpath(out, HERE)}")
 
 
-def main(as_dir, out, metrics, index = None, conf = CONF):
+def main(as_dir, out, metrics, index = None, conf = CONF, family = "as"):
     hv_only = metrics == "hv"
-    todo = jobs(as_dir) if index is None else [conf_job(index, conf)]
+    todo = (jobs(as_dir) if index is None else
+            [conf_job(index, conf) if family == "as" else moea_job(index)])
     if index is not None and not out.endswith(".csv"):      # --out was given a directory
         out = os.path.join(out, f"hv_{run_id(todo[0])}.csv")
     have = done(out)
@@ -558,6 +569,8 @@ if __name__ == "__main__":
     parser.add_argument("--conf", default = CONF, help = "the experiment conf --index reads")
     parser.add_argument("--index", type = int,
                         help = "score one task of the conf, by its run_experiment.py index")
+    parser.add_argument("--family", default = "as", choices = ("as", "moea"),
+                        help = "which grid --index addresses: job.conf's, or the MOEA grid")
     parser.add_argument("--merge", action = "store_true",
                         help = "fold the per-task csv an array left into benchmark.csv, and exit")
     parser.add_argument("--metrics", choices = ("hv", "gd-igd"),
@@ -575,4 +588,4 @@ if __name__ == "__main__":
     elif args.metrics is None:
         parser.error("--metrics hv or --metrics gd-igd")
     else:
-        main(args.as_dir, args.out, args.metrics, args.index, args.conf)
+        main(args.as_dir, args.out, args.metrics, args.index, args.conf, args.family)
