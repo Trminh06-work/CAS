@@ -62,8 +62,7 @@ CHUNK = 2048            # rows of the pairwise distance matrix held at once
 ND_BLOCK = 128          # rows per block in the non-dominated filter
 
 BUDGET = 100_000                            # job.conf's max_eval, so both families spend the same
-DIMS = (20, 30)
-SEEDS = (0, 1, 2, 3, 4)
+SEEDS = (0, 1, 2, 3, 4)                     # only for MOEA algorithms
 # ALGORITHMS = ("moead", "nsga2", "nsga3", "sms")
 ALGORITHMS = ("moead", "nsga2")
 SOLVERS = ("COBYQA", "SLSQP", "Powell", "COBYLA")          # None = every solver in the csv, or a subset: ("COBYQA", "SLSQP", "Powell")
@@ -84,8 +83,15 @@ REPORTED = {"hv":       (False, "higher is better"),
             "igd_norm": (True,  "lower is better"),
             "gd_norm":  (True,  "lower is better"),
             "archive":  (False, "front size, not a score")}
-PROBS = [f"WFG{i}" for i in range(1, 10)]
-OBJS = (6, 7, 8)
+
+
+def conf_grid(conf = CONF):
+    import run_experiment
+
+    c = run_experiment.read_conf(conf)
+    return dict(problems = c["problems"], solvers = c["solvers"],
+                dims = [int(v) for v in c["dec_dims"]],
+                objs = [int(v) for v in c["obj_dims"]])
 
 
 def nadir(n_obj):
@@ -174,7 +180,8 @@ def algorithm_for(algo, n_obj):
 
 def moea_grid(algorithms = ALGORITHMS):
     "every MOEA run there is: (algorithm, problem, n_dim, n_obj, seed)"
-    return list(product(algorithms, PROBS, DIMS, OBJS, SEEDS))
+    g = conf_grid()
+    return list(product(algorithms, g["problems"], g["dims"], g["objs"], SEEDS))
 
 
 def moea_file(algo, problem, n_dim, n_obj, seed):
@@ -256,7 +263,7 @@ def build(workers = WORKERS, algorithms = ALGORITHMS):
                   flush = True)
 
 
-def jobs(as_dir):
+def jobs(as_dir, conf = CONF):
     """
         Every run to score: the sweep's npz, and the MOEA grid this script runs itself.
 
@@ -264,6 +271,7 @@ def jobs(as_dir):
     """
     import run_experiment
 
+    g = conf_grid(conf)
     # the sweep: <model>_<problem>_d<n_dim>_m<n_obj>_s<seed>_<solver>.npz
     pattern = re.compile(rf"({'|'.join(run_experiment.MODELS)})_(.+)_d(\d+)_m(\d+)_s(\d+)_(.+)")
     out = []
@@ -271,9 +279,9 @@ def jobs(as_dir):
         match = pattern.fullmatch(os.path.basename(path).removesuffix(".npz"))
         if match:
             model, problem, n_dim, n_obj, seed, solver = match.groups()
-            if int(n_dim) not in DIMS or int(n_obj) not in OBJS:
+            if int(n_dim) not in g["dims"] or int(n_obj) not in g["objs"]:
                 continue
-            if SOLVERS and solver not in SOLVERS:
+            if solver not in g["solvers"] or problem not in g["problems"]:
                 continue
             out.append(dict(family = "as", method = model, problem = problem, n_dim = int(n_dim),
                             n_obj = int(n_obj), seed = int(seed), solver = solver))
@@ -393,7 +401,7 @@ def merge(out, where = ("hv", "gd")):
 
 def main(as_dir, out, metrics, index = None, conf = CONF, family = "as"):
     hv_only = metrics == "hv"
-    todo = (jobs(as_dir) if index is None else
+    todo = (jobs(as_dir, conf) if index is None else
             [conf_job(index, conf) if family == "as" else moea_job(index)])
     if index is not None and not out.endswith(".csv"):      # --out was given a directory
         out = os.path.join(out, f"hv_{run_id(todo[0])}.csv")
@@ -551,7 +559,8 @@ def refs_only():
         rests on: no true-front point may lie outside 1.1 x the analytic nadir.
     """
     print(f"{'problem':8} {'d':>3} {'m':>2} {'|R|':>7} {'worst max / 2i':>15}")
-    for problem, n_dim, n_obj in product(PROBS, DIMS, OBJS):
+    g = conf_grid()
+    for problem, n_dim, n_obj in product(g["problems"], g["dims"], g["objs"]):
         R = reference_front(problem, n_dim, n_obj)
         print(f"{problem:8} {n_dim:>3} {n_obj:>2} {len(R):>7} "
               f"{(R / nadir(n_obj)).max():>15.3f}", flush = True)
