@@ -389,7 +389,7 @@ def merge(out, where = ("hv", "gd")):
 
     old = [pd.read_csv(out)] if os.path.exists(out) else []
     table = pd.concat([pd.read_csv(p) for p in parts] + old, ignore_index = True)
-    merged = table.groupby(list(KEY), as_index = False).first().reindex(columns = FIELDS)
+    merged = table.groupby(list(KEY), as_index = False, dropna = False).first().reindex(columns = FIELDS)
     merged.to_csv(out, index = False)
 
     print(f"{len(parts)} per-task csv + {sum(map(len, old))} rows already there -> "
