@@ -478,13 +478,14 @@ def spread(d, values, aggfunc, summary, decimals, caption):
         that table and not the whole grid - the pooled table is where the grid-wide figure lives.
     """
     across, deep = SPLIT[-1], len(SPLIT) > 1
-    parts = [("all problems" if deep else "", d)] + (list(d.groupby(SPLIT[0])) if deep else [])
+    parts = ([("all problems", d)] + [(f"d{k}", part) for k, part in d.groupby(SPLIT[0])]
+             if deep else [("", d)])
     for key, part in parts:
         tab = part.pivot_table(index = "config", columns = across, values = values,
                                aggfunc = aggfunc).round(decimals)
         s = summary(part)
         tab[s.name] = s
-        print(f"{caption}{' - ' + key if key else ''}:")
+        print(f"{caption}{f' - {key}' if key != '' else ''}:")
         print(tab.sort_values(s.name).to_string(), "\n")
 
 
