@@ -233,9 +233,9 @@ def visualise(model, kind = "objective", show_true = True, plot_scalarisation = 
 
         model                any BaseModel, after solve()
 
-        More than 3 objectives cannot be scattered, so EVERY kind falls back to pymoo's radar
-        plot, whatever was asked for: one panel per solution, over 5 points taken evenly from
-        the archive and 5 from the analytical front.
+        More than 3 objectives cannot be scattered, so EVERY kind falls back to pymoo's parallel
+        coordinate plot, whatever was asked for: one polyline per solution, over 300 points taken
+        evenly from the archive and 300 from the analytical front.
 
         kind:
             "objective"  every evaluation (obj_hist) with the non-dominated archive (PF) highlighted and the true front behind them
@@ -304,13 +304,13 @@ def visualise(model, kind = "objective", show_true = True, plot_scalarisation = 
         pad = 0.05 * np.where(zhi > zlo, zhi - zlo, 1.0)
         zlo, zhi = zlo - pad, zhi + pad
 
-    # ---- more than 3 objectives: pymoo's radar, whatever kind was asked for ----
+    # ---- more than 3 objectives: pymoo's parallel coordinates, whatever kind was asked for ----
     if dim > 3:
-        from pymoo.visualization.radar import Radar
-        from pymoo.visualization.util import get_circle_points
+        from matplotlib.lines import Line2D
+        from pymoo.visualization.pcp import PCP
 
-        def sample(Q, n = 5):
-            "n points spread evenly through Q - radar draws one panel per solution"
+        def sample(Q, n = 300):
+            "n points spread evenly through Q - pcp draws one polyline per solution"
             Q = np.atleast_2d(Q)
             return Q if len(Q) <= n else Q[np.linspace(0, len(Q) - 1, n).astype(int)]
 
@@ -320,47 +320,27 @@ def visualise(model, kind = "objective", show_true = True, plot_scalarisation = 
         if not sets or not len(sets[0][1]):
             raise RuntimeError("Nothing to visualise yet - call solve() first")
 
-        Q = np.vstack([q for _, q, _ in sets])
-        lo, hi = Q.min(0), Q.max(0)
+        # the frame the rest of visualise() uses, so the three kinds cannot disagree
+        lo, hi = box.min(0), box.max(0)
         hi = np.where(hi > lo, hi, lo + 1.0)        # a flat objective would normalise to 0/0
-
-        # pymoo writes the same title on every panel, so name each panel instead and head the
-        # figure once; the figure has to grow with the panel count or the labels collide
-        n_cols = max(len(q) for _, q, _ in sets)
-        titles = [t for label, q, _ in sets
-                  for t in [f"{label} {i + 1}" for i in range(len(q))] + [""] * (n_cols - len(q))]
-        radar = Radar(bounds = [lo, hi], labels = plain, title = titles,
-                      figsize = (2.6 * n_cols, 3.0 * len(sets)), tight_layout = True)
+        pcp = PCP(bounds = [lo, hi], labels = names, figsize = (1.6 * dim, 5.0),
+                  tight_layout = True,                  # pymoo's default axis red reads as a set
+                  axis_style = dict(color = "black", linewidth = 1, alpha = 0.6))
         for _, q, colour in sets:
-            radar.add(q, color = colour, alpha = 0.5)
-        radar.do()
+            pcp.add(q, color = colour, alpha = 0.35, lw = 0.6)
+        pcp.do()
 
-        V = get_circle_points(dim)
-        for ax, t in zip(np.array(radar.ax).ravel(), titles):
-            # pymoo's plot_axes_lines/plot_radar_line take an ax but draw with plt.plot, so every
-            # panel's spokes land on the last axes - clear them and draw each panel's own
-            for line in list(ax.lines):
-                line.remove()
-            for x, y in V:
-                ax.plot([0, x], [0, y], color = "black", lw = 0.5, alpha = 0.75)
-            ax.plot(*np.vstack([V, V[:1]]).T, color = "black", lw = 0.5, alpha = 0.75)
+        # show_bounds writes each axis's upper value just above the frame, where a plain title lands
+        pcp.ax.set_title(f"{type(model.problem).__name__} - objective space ({dim} objectives)",
+                         fontsize = 12, pad = 30)
 
-            # the panels must share one frame, and pymoo leaves the aspect on datalim, which
-            # silently overrides any limit set here
-            ax.set_aspect("equal", adjustable = "box")
-            ax.set_xlim(-1.3, 1.3)
-            ax.set_ylim(-1.3, 1.3)
-            for label in ax.texts:                  # pymoo sets the size itself, so shrink after
-                label.set_fontsize(8)
-            ax.set_title(t, fontsize = 9)
-            if not t:                               # a set shorter than the widest one
-                ax.axis("off")
-        radar.fig.suptitle(f"{type(model.problem).__name__} - objective space ({dim} objectives)",
-                           fontsize = 12, y = 1.02)
+        # _do() hands the same kwargs to every line, so label = would legend all 300 of them
+        pcp.ax.legend(handles = [Line2D([], [], color = c, label = l) for l, _, c in sets],
+                      loc = "upper right", fontsize = 9)
 
         if show:
             plt.show()
-        return radar.fig
+        return pcp.fig
 
 
     # ---- the learning process, one plotly animation frame per iteration ----
