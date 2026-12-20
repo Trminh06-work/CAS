@@ -65,7 +65,6 @@ BUDGET = 100_000                            # job.conf's max_eval, so both famil
 SEEDS = (0, 1, 2, 3, 4)                     # only for MOEA algorithms
 # ALGORITHMS = ("moead", "nsga2", "nsga3", "sms")
 ALGORITHMS = ("moead", "nsga2")
-SOLVERS = ("COBYQA", "SLSQP", "Powell", "COBYLA")          # None = every solver in the csv, or a subset: ("COBYQA", "SLSQP", "Powell")
 SPLIT = ("n_dim", "n_obj")     # one table per n_dim spanning n_obj; ("n_obj",) pools everything
 PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6,     # das-dennis -> 100, 91, 120, 210 directions
               6: 4, 7: 4, 8: 3}             #           -> 126, 210, 120
@@ -89,7 +88,7 @@ def conf_grid(conf = CONF):
     import run_experiment
 
     c = run_experiment.read_conf(conf)
-    return dict(problems = c["problems"], solvers = c["solvers"],
+    return dict(problems = c["problems"], solvers = c["solvers"], models = c["models"],
                 dims = [int(v) for v in c["dec_dims"]],
                 objs = [int(v) for v in c["obj_dims"]])
 
@@ -494,28 +493,41 @@ def summary(out):
         The comparison, respecting the seed asymmetry: AS is one draw per (model, solver),
         each MOEA several, so the MOEAs are reduced to a median before anything is compared.
 
-        ALGORITHMS decides which baselines take part.
+        Follow job.conf's models, problems, dec_dims, obj_dims and solvers and ALGORITHMS picks the baselines.
     """
     import pandas as pd
 
     if not os.path.exists(out):
         raise SystemExit(f"no {out} yet - run the scoring pass first")
-    waiting = sum(bool(os.path.getsize(p)) for d in ("hv", "gd")
-                  for p in glob.glob(os.path.join(OWN, d, "*.csv")))
+    waiting = set()                     # by key, not by file: a merge leaves every per-task csv
+    for d in ("hv", "gd"):              # where it is, so counting files cries wolf on every run
+        for p in glob.glob(os.path.join(OWN, d, "*.csv")):
+            if os.path.getsize(p):
+                with open(p, newline = "") as fh:
+                    waiting |= {tuple(str(row[k]) for k in KEY) for row in csv.DictReader(fh)}
+    waiting -= done(out)
     if waiting:
-        print(f"NOTE {waiting} per-task csv are not in {os.path.basename(out)} yet - "
+        print(f"NOTE {len(waiting)} scored runs are not in {os.path.basename(out)} yet - "
               f"run --merge to fold them in\n")
     full = pd.read_csv(out)
-    t = full[(full.family.eq("as") & (full.solver.isin(SOLVERS) if SOLVERS else True))
-             | full.method.isin(ALGORITHMS)]
+    g = conf_grid()
+    keep = (full.problem.isin(g["problems"]) & full.n_dim.isin(g["dims"])
+            & full.n_obj.isin(g["objs"])
+            & ((full.family.eq("as") & full.method.isin(g["models"])
+                                     & full.solver.isin(g["solvers"]))
+               | full.method.isin(ALGORITHMS)))
+    t = full[keep]
     u = t.drop_duplicates(list(KEY))    # a run holds one row per job that scored it
+    print(f"scope from job.conf: {', '.join(g['models'])} | {len(g['problems'])} problems | "
+          f"n_dim {', '.join(map(str, g['dims']))} | n_obj {', '.join(map(str, g['objs']))} | "
+          f"{', '.join(g['solvers'])}")
     print(f"{len(u)} runs on {len(t)} rows: {(u.family == 'as').sum()} as, "
           f"{(u.family == 'moea').sum()} moea ({', '.join(ALGORITHMS)})")
-    left = sorted(set(full.loc[full.family == "moea", "method"]) - set(ALGORITHMS))
-    left += sorted(set(full.loc[full.family == "as", "solver"]) - set(SOLVERS or ())) if SOLVERS else []
-    if left:
-        print(f"  scored but outside ALGORITHMS / SOLVERS, so no part of this comparison: "
-              f"{', '.join(left)}")
+    rest = full[~keep].drop_duplicates(list(KEY))
+    if len(rest):
+        print(f"  {len(rest)} scored runs lie outside it, so no part of these tables: "
+              + ", ".join(f"d{d} m{m} ({n})"
+                          for (d, m), n in rest.groupby(["n_dim", "n_obj"]).size().items()))
     print()
 
     # the rank view, and the only view: Robust to the reference box in a way raw hv is not
