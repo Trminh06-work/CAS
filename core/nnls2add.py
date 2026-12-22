@@ -257,7 +257,7 @@ class Fit2add:
         """Columns: [ x_i (n) | min(x_i,x_j) (P) | max(x_i,x_j) (P) ]  ->  (K, n + 2P)"""
         K, n = Z.shape
         if chunk is not None and K > chunk:
-            return torch.cat([build_design(Z[s:s + chunk], idx_i, idx_j)
+            return torch.cat([self.build_design(Z[s:s + chunk], idx_i, idx_j)
                             for s in range(0, K, chunk)], dim=0)
         i, j = idx_i.to(Z.device), idx_j.to(Z.device)
         a, b = Z[:, i], Z[:, j]

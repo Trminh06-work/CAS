@@ -414,7 +414,7 @@ class ChoquetModel(BaseModel):
         self.choquet_reg.idx_i, self.choquet_reg.idx_j = self.choquet_reg.make_pair_indices(self.choquet_reg.dim)
         self.method = method
         self.choquet_reg.b_int = 0.0
-        self.subsample = "nearest_neighbours"
+        self.subsample = None
         self.subsample_kwargs = dict(quantile = "mean")
         # n = self.problem.n_obj
         # self.choquet_reg.v = np.array([bin(i).count('1') / n for i in range(2 ** n)], dtype = 'float64')    # This raises error for some configurations of DTLZ2
