@@ -19,7 +19,7 @@ class _BudgetSpent(Exception):
 
 
 # das-dennis grows as C(p + m - 1, m - 1), avoid sets of reference directions exploding:
-PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6, 6: 4, 7: 4}
+PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6, 6: 4, 7: 4, 8: 3, 9: 3, 10: 3}
 
 
 def angle(u, v):

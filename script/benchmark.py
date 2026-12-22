@@ -66,8 +66,8 @@ SEEDS = (0, 1, 2, 3, 4)                     # only for MOEA algorithms
 # ALGORITHMS = ("moead", "nsga2", "nsga3", "sms")
 ALGORITHMS = ("moead", "nsga2")
 SPLIT = ("n_dim", "n_obj")     # one table per n_dim spanning n_obj; ("n_obj",) pools everything
-PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6,     # das-dennis -> 100, 91, 120, 210 directions
-              6: 4, 7: 4, 8: 3}             #           -> 126, 210, 120
+PARTITIONS = {2: 99, 3: 12, 4: 7, 5: 6,             # das-dennis -> 100, 91, 120, 210 directions
+              6: 4, 7: 4, 8: 3, 9: 3, 10: 3}        #           -> 126, 210, 120
 POP = 100                                   # NSGA-II and SMS-EMOA, which take a size not directions
 WORKERS = 4                                 # --build only; scoring stays in one process
 
